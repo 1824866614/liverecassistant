@@ -1,0 +1,950 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>直播回放弹幕录制助手 Docker版</title>
+<style>
+  :root { color-scheme: dark; --bg:#0f1115; --card:#161a22; --line:#232936; --muted:#8b95aa; --text:#e6e8ee; --accent:#3b6ef6; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, "PingFang SC", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--text); }
+  header { display: flex; align-items: center; gap: 10px; padding: 12px 20px; background: #141821; border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
+  header h1 { font-size: 15px; margin: 0; font-weight: 600; flex: 1; letter-spacing: .3px; }
+  .pill { font-size: 12px; padding: 2px 9px; border-radius: 999px; background: #232936; color: #9aa4b8; white-space: nowrap; }
+  .pill.on { background: #163524; color: #4ade80; }
+  .pill.off { background: #2a1e1e; color: #f87171; }
+  main { max-width: 1120px; margin: 0 auto; padding: 18px; display: grid; gap: 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  .card h2 { font-size: 14px; margin: 0 0 12px; color: #c3cbdc; font-weight: 600; }
+
+  /* 可折叠模块：整张卡片 + 设置里的每个分组都能单独折叠，折叠状态记在浏览器 localStorage */
+  .card-head { display: flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; }
+  .card-head h2 { margin: 0; flex: 1; }
+  .card-head .head-action { margin-left: auto; }
+  .chev { display: inline-block; width: 14px; text-align: center; font-size: 11px; color: var(--muted); transition: transform .15s; transform: rotate(90deg); }
+  .collapse.collapsed > .card-head .chev,
+  .collapse.collapsed > .group-head .chev { transform: rotate(0deg); }
+  .card-body { margin-top: 12px; }
+  .collapse.collapsed > .card-body,
+  .collapse.collapsed > .collapse-body { display: none; }
+  .group-head { display: flex; align-items: baseline; gap: 8px; cursor: pointer; user-select: none; }
+  .group-head .group-title { margin: 0; }
+  .group-head .group-title .tag { margin-left: 4px; }
+  .collapse.collapsed > .group-head { margin-bottom: 0; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  input[type=text], input[type=number], select, textarea { background: #0f1218; border: 1px solid #2a3140; color: var(--text); border-radius: 6px; padding: 7px 10px; font-size: 13px; width: 100%; }
+  input[type=text]:focus, input[type=number]:focus, select:focus, textarea:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
+  textarea { min-height: 72px; font-family: ui-monospace, monospace; }
+  button { background: var(--accent); color: #fff; border: 0; border-radius: 6px; padding: 7px 14px; font-size: 13px; cursor: pointer; }
+  button.ghost { background: #232936; color: #cfd6e4; }
+  button.danger { background: #7f1d1d; }
+  .hist-actions { white-space: nowrap; }
+  .hist-actions > * { margin-right: 6px; }
+  .hist-actions > *:last-child { margin-right: 0; }
+  button:disabled { opacity: .5; cursor: default; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 9px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  .muted { color: var(--muted); font-size: 12px; line-height: 1.5; }
+  pre.log { background: #0b0d12; border: 1px solid var(--line); border-radius: 8px; padding: 10px; font-size: 12px; line-height: 1.5; max-height: 300px; overflow: auto; white-space: pre-wrap; word-break: break-all; margin: 0; }
+
+  /* 设置分组 */
+  .group { margin-top: 18px; }
+  .group:first-of-type { margin-top: 0; }
+  .group-title { display: flex; align-items: baseline; gap: 8px; font-size: 13px; font-weight: 600; color: #dbe2ef; margin: 0 0 4px; }
+  .group-title .tag { font-size: 11px; font-weight: 400; color: var(--muted); background: #1c2230; border-radius: 4px; padding: 1px 6px; }
+  .group-desc { font-size: 12px; color: var(--muted); margin: 0 0 10px; }
+  .sect { border-top: 1px dashed var(--line); padding-top: 14px; margin-top: 16px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 14px 16px; }
+  .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .field .label { font-size: 12px; color: #c5cddd; font-weight: 500; }
+  .field .label em { font-style: normal; color: #f59e0b; margin-left: 4px; font-size: 11px; }
+  .field .hint { font-size: 11px; color: var(--muted); line-height: 1.5; }
+
+  /* 设置内的子分组：每个功能块用一条实线隔开，块内的每个参数项再单独描边，便于区分谁和谁是一组 */
+  .sub-block { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 14px; }
+  .sub-block:first-child { border-top: 0; padding-top: 0; margin-top: 0; }
+  .sub-title { display: flex; align-items: baseline; gap: 8px; font-size: 12.5px; font-weight: 600; color: #cbd5e7; margin: 0 0 8px; }
+  .sub-title .sub-tag { font-size: 11px; font-weight: 400; color: var(--muted); }
+  .grid.boxed .field { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: #12161e; }
+  .grid.boxed .switch-row { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: #12161e; }
+  /* 开关 + 数值 配对的参数项（如“过滤过短弹幕 少于 [2] 字”） */
+  .pair-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12.5px; color: #c5cddd; }
+  .pair-row .switch { padding: 0; }
+  .pair-row input[type=number] { width: 70px; padding: 5px 8px; text-align: center; }
+  .pair-row .unit { color: var(--muted); font-size: 12px; }
+
+  /* 开关：小尺寸、整行可点，但复选框本体只有 14px，避免误触 */
+  .switch { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: #c5cddd; cursor: pointer; padding: 4px 0; user-select: none; line-height: 1.4; }
+  .switch input[type=checkbox] { appearance: none; -webkit-appearance: none; width: 32px; height: 18px; margin: 0; flex: 0 0 32px; border-radius: 999px; background: #2a3140; position: relative; cursor: pointer; transition: background .15s; }
+  .switch input[type=checkbox]::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #8b95aa; transition: transform .15s, background .15s; }
+  .switch input[type=checkbox]:checked { background: var(--accent); }
+  .switch input[type=checkbox]:checked::after { transform: translateX(14px); background: #fff; }
+  .switch input[type=checkbox]:focus-visible { outline: 1px solid #93c5fd; outline-offset: 2px; }
+  .switch-row { display: flex; flex-direction: column; gap: 2px; }
+  .switch-row .hint { margin-left: 40px; }
+
+  .toast { position: fixed; right: 18px; bottom: 18px; background: #232936; padding: 10px 14px; border-radius: 8px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  .toast.show { opacity: 1; }
+  .sticky-actions { display: flex; gap: 10px; align-items: center; padding-top: 14px; }
+
+  /* 压制进度条 */
+  .bar { height: 10px; background: #0b0d12; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; margin-top: 10px; }
+  .bar-fill { height: 100%; width: 0; background: var(--accent); transition: width .5s ease; }
+  .bar-fill.warn { background: #f59e0b; }
+  .enc-meta { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-top: 8px; }
+  .enc-meta b { color: #cfd6e4; font-weight: 500; }
+</style>
+</head>
+<body>
+<header>
+  <h1>直播回放弹幕录制助手 Docker版</h1>
+  <span id="ver" class="pill">-</span>
+  <span id="enc" class="pill">-</span>
+  <span id="disk" class="pill">-</span>
+</header>
+<main>
+  <section class="card collapse" data-key="card-add">
+    <div class="card-head" onclick="toggleCollapse(event, 'card-add')">
+      <span class="chev">▶</span>
+      <h2>添加直播间（抖音 / B站）</h2>
+    </div>
+    <div class="card-body">
+      <div class="row">
+        <input id="roomInput" type="text" placeholder="粘贴直播间链接：live.douyin.com/xxxx 或 live.bilibili.com/xxxx（纯数字默认当抖音房间号）">
+        <button id="addBtn">添加</button>
+      </div>
+      <div class="muted" style="margin-top:8px">支持 抖音 <code>live.douyin.com/数字</code>、B站 <code>live.bilibili.com/数字</code>（链接带参数也行，会自动提取房间号）；B站也可写成 <code>bilibili:房间号</code>。未开播时会按“开播检测间隔”自动轮询，开播即录。抖音与 B站 各自独立计时，同一平台多个房间按顺序轮流查（例如 2 个抖音房间 = 30 秒查一圈，B站不受影响）。</div>
+    </div>
+  </section>
+
+  <section class="card collapse" data-key="card-rooms">
+    <div class="card-head" onclick="toggleCollapse(event, 'card-rooms')">
+      <span class="chev">▶</span>
+      <h2>直播间任务</h2>
+    </div>
+    <div class="card-body">
+      <table>
+        <thead><tr><th>房间</th><th>主播 / 标题</th><th>状态</th><th>弹幕</th><th>操作</th></tr></thead>
+        <tbody id="roomsBody"></tbody>
+      </table>
+      <div id="roomsEmpty" class="muted" style="margin-top:8px">还没有添加直播间。</div>
+    </div>
+  </section>
+
+  <section class="card collapse" data-key="card-settings">
+    <div class="card-head" onclick="toggleCollapse(event, 'card-settings')">
+      <span class="chev">▶</span>
+      <h2>设置</h2>
+      <button class="ghost head-action" id="expandAllCfg" onclick="event.stopPropagation(); setAllGroups(false)">展开全部</button>
+      <button class="ghost" id="collapseAllCfg" onclick="event.stopPropagation(); setAllGroups(true)">折叠全部</button>
+    </div>
+
+    <div class="card-body">
+      <!-- 录制 -->
+      <div class="group collapse" data-key="grp-rec">
+        <div class="group-head" onclick="toggleCollapse(event, 'grp-rec')">
+          <span class="chev">▶</span>
+          <span class="group-title">一、录制设置 <span class="tag">什么时候录、录多久、录到哪里</span></span>
+        </div>
+        <div class="collapse-body">
+          <p class="group-desc" style="margin-top:6px">录像保存目录结构：<code>/data/recordings/主播名/原始素材/</code> 放原始 .ts + 同名 .ass，<code>主播名/压制成品/</code> 放烧录弹幕后的 .mp4，<code>主播名/暂存分段/</code> 只在录制中临时存放分段（录完自动合并成 .ts 并清空）；文件名自带日期时间，不再按日期建子目录。日志和元数据不放在录像目录里。</p>
+          <div class="grid" id="recGrid"></div>
+        </div>
+      </div>
+
+      <!-- 弹幕 -->
+      <div class="sect collapse" data-key="grp-dm">
+        <div class="group-head" onclick="toggleCollapse(event, 'grp-dm')">
+          <span class="chev">▶</span>
+          <span class="group-title">二、弹幕设置 <span class="tag">抓取哪些弹幕、怎么显示在画面上</span></span>
+        </div>
+        <div class="collapse-body">
+          <p class="group-desc" style="margin-top:6px">这些参数只影响“烧录进成品画面”的弹幕字幕（ASS），不会影响原始 .ts 视频。下面按功能分成四块，每块之间用横线隔开。</p>
+          <div class="sub-block">
+            <div class="sub-title">1. 外观 <span class="sub-tag">文字长什么样、放在哪</span></div>
+            <div class="grid boxed" id="dmLookGrid"></div>
+          </div>
+          <div class="sub-block">
+            <div class="sub-title">2. 过滤 <span class="sub-tag">哪些弹幕不要、保留多少</span></div>
+            <div class="grid boxed" id="dmFilterGrid"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 压制 -->
+      <div class="sect collapse" data-key="grp-enc">
+        <div class="group-head" onclick="toggleCollapse(event, 'grp-enc')">
+          <span class="chev">▶</span>
+          <span class="group-title">三、视频压制设置 <span class="tag">下播后把 .ts 转成带弹幕的 .mp4</span></span>
+        </div>
+        <div class="collapse-body">
+          <p class="group-desc" style="margin-top:6px">压制只在下播/暂停/停止录制后自动触发一次；原始 .ts 与 .ass 始终保留。</p>
+          <div class="grid" id="encGrid"></div>
+        </div>
+      </div>
+
+      <!-- 高级 -->
+      <div class="sect collapse" data-key="grp-cookie">
+        <div class="group-head" onclick="toggleCollapse(event, 'grp-cookie')">
+          <span class="chev">▶</span>
+          <span class="group-title">四、平台 Cookie（可选） <span class="tag">默认留空即可，遇到限制再填</span></span>
+        </div>
+        <div class="collapse-body">
+          <p class="group-desc" style="margin-top:6px">两个平台都优先用匿名会话（程序自动申请 ttwid / buvid 指纹）。只在这几种情况才需要填：19+ 限制房间、页面提示风控/验证、弹幕收不到、或 B站要更高清晰度。留空 ≠ 不能用，是正常默认状态。</p>
+          <div class="grid">
+            <div class="field">
+              <label class="label">抖音 Cookie <em>可选 · 建议先留空</em></label>
+              <textarea id="cookie" placeholder="ttwid=...; sessionid=..."></textarea>
+              <div class="hint">抖音用。留空=匿名会话（程序自动取 ttwid）。<b>不要随便填登录 Cookie</b>：抖音对登录态的风控往往比匿名更严，填了反而可能更容易触发验证，只在匿名取不到流/弹幕或进 19+ 房间时才填。填的话至少带 <code>ttwid=...</code>，最好还有 <code>sessionid=...</code>。</div>
+            </div>
+            <div class="field">
+              <label class="label">B站 Cookie <em>可选 · 按需</em></label>
+              <textarea id="biliCookie" placeholder="SESSDATA=...; buvid3=...; bili_jct=..."></textarea>
+              <div class="hint">B站用。留空=匿名（程序自动申请 buvid3/buvid4 指纹，实测匿名即可录制 + 抓弹幕）。填登录 Cookie 只影响清晰度上限与稳定性，不会降低风控概率；不需要高清晰度就留空。</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 日志 -->
+      <div class="sect collapse" data-key="grp-log">
+        <div class="group-head" onclick="toggleCollapse(event, 'grp-log')">
+          <span class="chev">▶</span>
+          <span class="group-title">五、日志设置 <span class="tag">调问题还是省性能，由你选</span></span>
+        </div>
+        <div class="collapse-body">
+          <p class="group-desc" style="margin-top:6px">日志级别保存后立即生效。<b>关闭</b>时不再写日志文件、不占内存，最省性能；<b>调试</b>时记录最详细的轮询/探活过程，适合出问题时临时开启。</p>
+          <div class="grid" id="logGrid"></div>
+        </div>
+      </div>
+
+      <div class="sticky-actions">
+        <button id="saveCfgBtn">保存配置</button>
+        <span class="muted">保存后立即生效；正在录制/压制中的会话仍使用开始时的配置。</span>
+      </div>
+      <div id="warnBox" class="muted" style="display:none; margin-top:10px; padding:10px; border:1px solid #7a5a12; border-radius:8px; background:#2a2110; color:#f5c76b; line-height:1.7"></div>
+    </div>
+  </section>
+
+  <section class="card collapse" data-key="card-history">
+    <div class="card-head" onclick="toggleCollapse(event, 'card-history')">
+      <span class="chev">▶</span>
+      <h2>历史记录</h2>
+    </div>
+    <div class="card-body">
+      <!-- 录制历史 -->
+      <div class="group collapse" data-key="grp-hist-rec">
+        <div class="group-head" onclick="toggleCollapse(event, 'grp-hist-rec')">
+          <span class="chev">▶</span>
+          <span class="group-title">录制历史</span>
+          <button class="ghost head-action" id="pruneHistBtn" onclick="event.stopPropagation(); pruneHistory()">清理失效</button>
+          <button class="ghost" id="clearHistBtn" onclick="event.stopPropagation(); clearHistory()">清空全部</button>
+        </div>
+        <div class="collapse-body">
+          <table>
+            <thead><tr><th>时间</th><th>主播</th><th>时长</th><th>弹幕</th><th>原素材</th><th>位置</th><th>操作</th></tr></thead>
+            <tbody id="histBody"></tbody>
+          </table>
+          <div id="histEmpty" class="muted" style="margin-top:8px">暂无录制记录。</div>
+        </div>
+      </div>
+
+      <!-- 压制历史 -->
+      <div class="sect collapse" data-key="grp-hist-enc">
+        <div class="group-head" onclick="toggleCollapse(event, 'grp-hist-enc')">
+          <span class="chev">▶</span>
+          <span class="group-title">压制历史</span>
+          <button class="ghost head-action" id="pruneEncHistBtn" onclick="event.stopPropagation(); pruneEncHistory()">清理失效</button>
+          <button class="ghost" id="clearEncHistBtn" onclick="event.stopPropagation(); clearEncHistory()">清空全部</button>
+        </div>
+        <div class="collapse-body">
+          <table>
+            <thead><tr><th>时间</th><th>主播</th><th>时长</th><th>成品</th><th>压制</th><th>编码器</th><th>操作</th></tr></thead>
+            <tbody id="encHistBody"></tbody>
+          </table>
+          <div id="encHistEmpty" class="muted" style="margin-top:8px">暂无压制记录。</div>
+        </div>
+      </div>
+
+      <!-- 正在压制 -->
+      <div class="sect collapse" id="encCard" data-key="grp-encoding" style="display:none">
+        <div class="group-head" onclick="toggleCollapse(event, 'grp-encoding')">
+          <span class="chev">▶</span>
+          <span class="group-title">正在压制</span>
+          <span class="pill on" id="encPill">压制中</span>
+        </div>
+        <div class="collapse-body">
+          <div id="encInfo" class="muted" style="margin-top:8px"></div>
+          <div class="bar"><div class="bar-fill" id="encBar"></div></div>
+          <div class="enc-meta" id="encMeta"></div>
+          <div class="row" style="margin-top:12px">
+            <button class="danger" id="cancelEncBtn">取消当前压制</button>
+            <button class="ghost" id="cancelQueueBtn" style="display:none">清空排队</button>
+            <span class="muted">取消会终止 ffmpeg 并删除未写完的成品 mp4；原始 .ts 和 .ass 不受影响。不会自动重试。</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card collapse" data-key="card-logs">
+    <div class="card-head" onclick="toggleCollapse(event, 'card-logs')">
+      <span class="chev">▶</span>
+      <h2>运行日志</h2>
+      <button class="ghost head-action" id="refreshLog" onclick="event.stopPropagation(); refreshLogs()">刷新</button>
+    </div>
+    <div class="card-body">
+      <pre class="log" id="logBox"></pre>
+    </div>
+  </section>
+</main>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+let cfgCache = null;
+
+// _logLevel 缓存后端当前日志级别（由 /api/logs 的返回更新）。
+// 级别为 off 时 uiLog 直接 return，连请求都不发——关闭日志时做到零额外开销。
+let _logLevel = '';
+
+// uiLog 上报界面操作事件到后端 [UI] 日志（失败静默，不影响界面）
+function uiLog(action, detail) {
+  if (_logLevel === 'off') return;
+  try {
+    fetch('/api/ui-log', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: String(action || ''), detail: String(detail || '') }),
+      keepalive: true,
+    }).catch(() => {});
+  } catch (_) {}
+}
+
+// 接口调用失败时（页面轮询失败、后端报错等）上报一条，同类失败 60 秒内只记一次，避免刷屏
+let _lastApiErrLog = 0;
+async function api(path, opts) {
+  let r;
+  try {
+    r = await fetch(path, opts);
+  } catch (err) {
+    const now = Date.now();
+    if (now - _lastApiErrLog > 60000) {
+      _lastApiErrLog = now;
+      uiLog('接口请求失败', path + ' -> ' + String((err && err.message) || err).slice(0, 160));
+    }
+    throw err;
+  }
+  const text = await r.text();
+  let data;
+  try { data = JSON.parse(text); } catch { data = text; }
+  if (!r.ok) {
+    const now = Date.now();
+    if (now - _lastApiErrLog > 60000) {
+      _lastApiErrLog = now;
+      uiLog('接口返回错误', path + ' -> ' + r.status + ' ' + String((data && data.error) || text).slice(0, 160));
+    }
+    throw new Error((data && data.error) || (r.status + ' ' + text));
+  }
+  return data;
+}
+
+// 全局点击监听（捕获阶段，不阻断页面原有 onclick）：记录被点的按钮/链接及其处理函数，
+// 事后在日志里按 [UI] 过滤即可还原「用户在什么时候点了什么」。
+document.addEventListener('click', (ev) => {
+  try {
+    const t = ev.target;
+    const el = t && t.closest ? t.closest('button, a') : null;
+    if (el) {
+      const sel = el.id ? '#' + el.id : '';
+      const label = (el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 30);
+      const handler = (el.getAttribute('onclick') || '').replace(/\s+/g, ' ').slice(0, 160);
+      const href = el.getAttribute('href') || '';
+      const did = el.dataset && el.dataset.id ? ' id=' + el.dataset.id : '';
+      const extra = handler || href;
+      uiLog('点击 按钮「' + label + '」', (sel ? sel + ' ' : '') + extra + did);
+      return;
+    }
+    const head = t && t.closest ? t.closest('.card-head, .group-head') : null;
+    if (head) {
+      // 只取标题文字（.group-title 或 h2），不要把标题行里的按钮名（展开全部/清理失效等）也拼进来
+      const titleEl = head.querySelector('.group-title') || head.querySelector('h2');
+      const txt = ((titleEl ? titleEl.textContent : head.textContent) || '').trim().replace(/\s+/g, ' ').slice(0, 40);
+      uiLog('折叠/展开', txt);
+    }
+  } catch (_) {}
+}, true);
+
+// 拦截 confirm：记录弹窗文案与用户选择（取消/确定），排查误删、误清空时能对上账
+const _origConfirm = window.confirm.bind(window);
+window.confirm = (msg) => {
+  const ok = _origConfirm(msg);
+  try { uiLog('确认框 ' + (ok ? '确定' : '取消'), String(msg || '').slice(0, 120)); } catch (_) {}
+  return ok;
+};
+
+// 前端脚本异常上报（界面静默吞掉的错误也能进日志）
+window.addEventListener('error', (ev) => {
+  try {
+    const f = String(ev.filename || '').split('/').pop();
+    uiLog('JS异常', String(ev.message || '') + ' @ ' + f + ':' + (ev.lineno || 0));
+  } catch (_) {}
+});
+window.addEventListener('unhandledrejection', (ev) => {
+  try {
+    const r = ev.reason;
+    uiLog('JS未处理拒绝', String((r && r.message) || r).slice(0, 200));
+  } catch (_) {}
+});
+function toast(msg) {
+  try { uiLog('提示', String(msg || '').slice(0, 200)); } catch (_) {}
+  const t = $('#toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(window._tt);
+  window._tt = setTimeout(() => t.classList.remove('show'), 1800);
+}
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function fmtBytes(n) {
+  n = Number(n || 0);
+  if (n >= 1<<30) return (n/(1<<30)).toFixed(2) + ' GB';
+  if (n >= 1<<20) return (n/(1<<20)).toFixed(1) + ' MB';
+  if (n >= 1<<10) return (n/(1<<10)).toFixed(1) + ' KB';
+  return n + ' B';
+}
+function fmtDur(sec) {
+  sec = Math.max(0, Math.floor(sec || 0));
+  const h = Math.floor(sec/3600), m = Math.floor((sec%3600)/60), s = sec%60;
+  return (h ? h + '时' : '') + ((h||m) ? m + '分' : '') + s + '秒';
+}
+
+async function refreshStatus() {
+  try {
+    const st = await api('/api/status');
+    $('#ver').textContent = 'v' + st.version;
+    $('#ver').className = 'pill on';
+    const encEl = $('#enc');
+    encEl.textContent = st.encoder;
+    encEl.className = 'pill ' + (st.hw_available ? 'on' : '');
+    $('#disk').textContent = '剩余 ' + (st.disk_free_gb || 0).toFixed(1) + ' GB';
+    const body = $('#roomsBody');
+    body.innerHTML = '';
+    $('#roomsEmpty').style.display = (st.rooms && st.rooms.length) ? 'none' : '';
+    for (const r of (st.rooms || [])) {
+      const tr = document.createElement('tr');
+      let status = r.enabled ? (r.is_live ? '<span class="pill on">直播中</span>' : '<span class="pill">未开播</span>') : '<span class="pill off">已暂停</span>';
+      if (r.recording) status = '<span class="pill on">录制中 ' + fmtDur(r.elapsed_sec) + '</span>';
+      const title = r.name ? r.name : '';
+      const sub = r.title ? r.title : (r.last_error ? r.last_error : '');
+      const plat = (r.platform === 'bilibili') ? 'B站' : '抖音';
+      const key = r.key || r.web_rid;
+      tr.innerHTML = `
+        <td>${esc(r.web_rid)} <span class="muted">${plat}</span></td>
+        <td>${esc(title)}<div class="muted">${esc(sub)}</div></td>
+        <td>${status}</td>
+        <td>${r.recording ? r.danmaku_count + ' 条' : '-'}</td>
+        <td>
+          <button class="ghost" onclick="checkRoom('${esc(key)}')">检查</button>
+          <button class="ghost" onclick="toggleRoom('${esc(key)}', ${r.enabled ? 'false' : 'true'})">${r.enabled ? '暂停' : '恢复'}</button>
+          <button class="danger" onclick="removeRoom('${esc(key)}')">删除</button>
+        </td>`;
+      body.appendChild(tr);
+    }
+    renderEncode(st);
+  } catch (e) { console.error(e); }
+}
+
+// renderEncode 渲染「正在压制」卡片：进度条、百分比、当前编码器、速度、已用时、已写入大小
+function renderEncode(st) {
+  const card = $('#encCard');
+  const p = st && st.encode_progress;
+  if (!p) { card.style.display = 'none'; return; }
+  card.style.display = '';
+  const phaseMap = { prepare: '准备中（生成弹幕字幕）', encoding: '压制中', fallback: '硬件编码失败，已回退软件编码重试' };
+  const phase = phaseMap[p.phase] || p.phase || '';
+  $('#encPill').textContent = phase;
+  $('#encPill').className = 'pill ' + (p.phase === 'fallback' ? 'off' : 'on');
+  const pct = Math.max(0, Math.min(100, Number(p.percent || 0)));
+  const bar = $('#encBar');
+  bar.style.width = pct.toFixed(1) + '%';
+  bar.className = 'bar-fill' + (p.phase === 'fallback' ? ' warn' : '');
+  const who = [p.name || '', p.title ? '「' + p.title + '」' : ''].join(' ').trim();
+  $('#encInfo').textContent = (who ? who + ' · ' : '') + (p.output_file || '');
+  const parts = [];
+  parts.push('进度 <b>' + pct.toFixed(1) + '%</b>');
+  if (p.duration_sec > 0) {
+    parts.push('已处理 <b>' + fmtDur(p.out_time_sec) + '</b> / 总长 <b>' + fmtDur(p.duration_sec) + '</b>');
+  }
+  parts.push('已用时 <b>' + fmtDur(p.elapsed_sec) + '</b>');
+  if (p.fps > 0) parts.push('帧率 <b>' + p.fps.toFixed(1) + ' fps</b>');
+  if (p.speed) parts.push('速度 <b>' + esc(p.speed) + '</b>');
+  if (p.out_bytes > 0) parts.push('已写入 <b>' + fmtBytes(p.out_bytes) + '</b>');
+  if (p.encoder) parts.push('编码器 <b>' + esc(p.encoder) + '</b>');
+  if (p.queued > 0) parts.push('排队 <b>' + p.queued + '</b>');
+  $('#encMeta').innerHTML = parts.join('<span class="muted"> · </span>');
+  $('#cancelQueueBtn').style.display = p.queued > 0 ? '' : 'none';
+}
+
+// 取消压制：clearQueue=false 只取消当前；true 同时清空排队中的压制任务
+window.cancelEncode = async (clearQueue) => {
+  const msg = clearQueue ? '确定取消当前压制并清空排队中的压制任务？' : '确定取消当前压制？未写完的成品 mp4 会被删除，原始素材保留。';
+  if (!confirm(msg)) return;
+  try {
+    const r = await api('/api/encode/cancel' + (clearQueue ? '?clear_queue=1' : ''), { method: 'POST' });
+    toast(r.canceled ? (r.queue_cleared ? '已取消并清空排队' : '已取消压制') : (r.queue_cleared ? '已清空排队' : '当前没有正在压制的任务'));
+    refreshStatus();
+  } catch (e) { toast('取消失败: ' + e.message); }
+};
+
+// refreshHistory 渲染「录制历史」：只展示原始素材
+async function refreshHistory() {
+  try {
+    const list = await api('/api/history');
+    const body = $('#histBody');
+    body.innerHTML = '';
+    $('#histEmpty').style.display = list.length ? 'none' : '';
+    $('#clearHistBtn').style.display = list.length ? '' : 'none';
+    $('#pruneHistBtn').style.display = list.length ? '' : 'none';
+    for (const h of list) {
+      const tr = document.createElement('tr');
+      const where = (h.orig_dir || h.dir || '');
+      const id = h.id || ((h.dir || '') + '|' + (h.name || '') + '|' + (h.start || ''));
+      tr.innerHTML = `
+        <td>${esc((h.start || '').replace('T', ' ').slice(0, 19))}</td>
+        <td>${esc(h.name)}</td>
+        <td>${fmtDur(h.duration_sec)}</td>
+        <td>${h.danmaku_count || 0}</td>
+        <td>${fmtBytes(h.source_bytes)}</td>
+        <td class="muted">${esc(where)}</td>
+        <td class="hist-actions"><button class="danger" data-id="${esc(id)}" onclick="deleteHistory(this.dataset.id)">删除</button></td>`;
+      body.appendChild(tr);
+    }
+  } catch (e) { console.error(e); }
+}
+
+// refreshEncHistory 渲染「压制历史」：只展示压制成品
+async function refreshEncHistory() {
+  try {
+    const list = await api('/api/encode-history');
+    const body = $('#encHistBody');
+    body.innerHTML = '';
+    $('#encHistEmpty').style.display = list.length ? 'none' : '';
+    $('#clearEncHistBtn').style.display = list.length ? '' : 'none';
+    $('#pruneEncHistBtn').style.display = list.length ? '' : 'none';
+    const stmap = { done: '完成', failed: '失败', pending: '等待压制', skipped: '已跳过', canceled: '已取消' };
+    for (const h of list) {
+      const tr = document.createElement('tr');
+      const id = h.id || ((h.dir || '') + '|' + (h.name || '') + '|' + (h.start || ''));
+      const stTxt = (h.status === 'failed' || h.status === 'canceled') && h.encode_error
+        ? esc(stmap[h.status] || h.status) + '<div class="muted">' + esc(h.encode_error) + '</div>'
+        : esc(stmap[h.status] || h.status);
+      tr.innerHTML = `
+        <td>${esc((h.start || '').replace('T', ' ').slice(0, 19))}</td>
+        <td>${esc(h.name)}</td>
+        <td>${fmtDur(h.duration_sec)}</td>
+        <td>${fmtBytes(h.encoded_bytes)}</td>
+        <td>${stTxt}</td>
+        <td class="muted">${esc(h.encoder_used || '-')}</td>
+        <td class="hist-actions"><button class="danger" data-id="${esc(id)}" onclick="deleteEncHistory(this.dataset.id)">删除</button></td>`;
+      body.appendChild(tr);
+    }
+  } catch (e) { console.error(e); }
+}
+
+// deleteHistory：删除单条录制历史（只删历史记录，不删录像文件）
+window.deleteHistory = async (id) => {
+  if (!id) return;
+  if (!confirm('确定删除这条录制历史？（只删列表记录，不删除录像文件）')) return;
+  try {
+    await api('/api/history?id=' + encodeURIComponent(id), { method: 'DELETE' });
+    toast('已删除录制历史');
+    refreshHistory();
+  } catch (e) { toast('删除失败: ' + e.message); }
+};
+
+// clearHistory：清空全部录制历史（只清列表，不删录像文件）
+window.clearHistory = async () => {
+  if (!confirm('确定清空全部录制历史？（不会删除任何录像文件）')) return;
+  try {
+    const r = await api('/api/history?all=1', { method: 'DELETE' });
+    toast('已清空 ' + (r.cleared || 0) + ' 条录制历史');
+    refreshHistory();
+  } catch (e) { toast('清空失败: ' + e.message); }
+};
+
+// pruneHistory：清理录制历史里原素材已被删除的记录（点一下才检查一次磁盘）
+window.pruneHistory = async () => {
+  if (!confirm('清理录制历史里原素材已不存在的记录？（只检查一次文件是否还在，不会删除任何文件）')) return;
+  try {
+    const r = await api('/api/history?missing=1', { method: 'DELETE' });
+    toast(r.pruned ? ('已清理 ' + r.pruned + ' 条失效录制历史') : '没有失效的录制历史');
+    refreshHistory();
+  } catch (e) { toast('清理失败: ' + e.message); }
+};
+
+// pruneEncHistory：清理压制历史里成品 mp4 已被删除的记录
+window.pruneEncHistory = async () => {
+  if (!confirm('清理压制历史里成品已不存在的记录？（只检查一次文件是否还在，不会删除任何文件）')) return;
+  try {
+    const r = await api('/api/encode-history?missing=1', { method: 'DELETE' });
+    toast(r.pruned ? ('已清理 ' + r.pruned + ' 条失效压制历史') : '没有失效的压制历史');
+    refreshEncHistory();
+  } catch (e) { toast('清理失败: ' + e.message); }
+};
+
+// deleteEncHistory：删除单条压制历史（只删列表，不删成品文件）
+window.deleteEncHistory = async (id) => {
+  if (!id) return;
+  if (!confirm('确定删除这条压制历史？（只删列表记录，不删除成品 mp4）')) return;
+  try {
+    await api('/api/encode-history?id=' + encodeURIComponent(id), { method: 'DELETE' });
+    toast('已删除压制历史');
+    refreshEncHistory();
+  } catch (e) { toast('删除失败: ' + e.message); }
+};
+
+// clearEncHistory：清空全部压制历史（只清列表，不删成品文件）
+window.clearEncHistory = async () => {
+  if (!confirm('确定清空全部压制历史？（不会删除任何成品文件）')) return;
+  try {
+    const r = await api('/api/encode-history?all=1', { method: 'DELETE' });
+    toast('已清空 ' + (r.cleared || 0) + ' 条压制历史');
+    refreshEncHistory();
+  } catch (e) { toast('清空失败: ' + e.message); }
+};
+
+async function refreshLogs() {
+  try {
+    const data = await api('/api/logs?n=200');
+    // 顺带刷新日志级别缓存：off 时 uiLog 停发请求，做到零上报开销
+    if (data && data.level) _logLevel = data.level;
+    const box = $('#logBox');
+    const lines = data.lines || [];
+    box.textContent = lines.length ? lines.join('\n') : '（暂无日志：若日志级别已设为「关闭」，则不再产生任何日志）';
+    box.scrollTop = box.scrollHeight;
+  } catch (e) { console.error(e); }
+}
+
+/* ------------ 表单控件构造 ------------ */
+function addField(grid, name, label, hint, value, opts) {
+  const wrap = document.createElement('div');
+  wrap.className = 'field';
+  if (opts && opts.bool) {
+    wrap.className = 'switch-row';
+    const lab = document.createElement('label');
+    lab.className = 'switch';
+    const el = document.createElement('input');
+    el.type = 'checkbox';
+    el.checked = !!value;
+    el.dataset.key = name;
+    lab.appendChild(el);
+    lab.appendChild(document.createTextNode(label));
+    wrap.appendChild(lab);
+    if (hint) {
+      const h = document.createElement('div');
+      h.className = 'hint';
+      h.textContent = hint;
+      wrap.appendChild(h);
+    }
+    grid.appendChild(wrap);
+    return;
+  }
+  const lab = document.createElement('label');
+  lab.className = 'label';
+  lab.textContent = label;
+  if (opts && opts.range) {
+    const em = document.createElement('em');
+    em.textContent = opts.range;
+    lab.appendChild(em);
+  }
+  wrap.appendChild(lab);
+  let el;
+  if (opts && opts.select) {
+    el = document.createElement('select');
+    for (const o of opts.select) {
+      const opt = document.createElement('option');
+      opt.value = o[0]; opt.textContent = o[1];
+      if (String(value) === String(o[0])) opt.selected = true;
+      el.appendChild(opt);
+    }
+  } else {
+    el = document.createElement('input');
+    el.type = (opts && opts.number) ? 'number' : 'text';
+    el.value = value == null ? '' : value;
+    if (opts && opts.min != null) el.min = opts.min;
+    if (opts && opts.max != null) el.max = opts.max;
+    if (opts && opts.step != null) el.step = opts.step;
+  }
+  el.dataset.key = name;
+  wrap.appendChild(el);
+  if (hint) {
+    const h = document.createElement('div');
+    h.className = 'hint';
+    h.textContent = hint;
+    wrap.appendChild(h);
+  }
+  grid.appendChild(wrap);
+}
+
+// addPair 渲染「开关 + 数值」配对项（如“过滤过短弹幕，少于 [2] 个字不显示”）。
+// 两个控件共用同一个外框，并各自带 data-key，这样保存配置时仍按原有逻辑采集，不需改 saveConfig。
+function addPair(grid, swKey, swLabel, beforeUnit, numKey, min, max, afterUnit, hint, swVal, numVal) {
+  const wrap = document.createElement('div');
+  wrap.className = 'field';
+  const lab = document.createElement('label');
+  lab.className = 'label';
+  lab.textContent = swLabel;
+  wrap.appendChild(lab);
+  const row = document.createElement('div');
+  row.className = 'pair-row';
+
+  // 开关
+  const sw = document.createElement('label');
+  sw.className = 'switch';
+  const cb = document.createElement('input');
+  cb.type = 'checkbox';
+  cb.checked = !!swVal;
+  cb.dataset.key = swKey;
+  sw.appendChild(cb);
+
+  const t1 = document.createElement('span');
+  t1.className = 'unit';
+  t1.textContent = beforeUnit;
+
+  const num = document.createElement('input');
+  num.type = 'number';
+  num.min = min;
+  num.max = max;
+  num.value = numVal == null ? '' : numVal;
+  num.dataset.key = numKey;
+
+  const t2 = document.createElement('span');
+  t2.className = 'unit';
+  t2.textContent = afterUnit;
+
+  row.appendChild(t1);
+  row.appendChild(num);
+  row.appendChild(t2);
+  row.appendChild(sw);
+  wrap.appendChild(row);
+  if (hint) {
+    const h = document.createElement('div');
+    h.className = 'hint';
+    h.textContent = hint;
+    wrap.appendChild(h);
+  }
+  grid.appendChild(wrap);
+}
+
+function renderConfig(cfg) {
+  cfgCache = cfg;
+  const rec = $('#recGrid');
+  rec.innerHTML = '';
+  addField(rec, 'recording.save_path', '录制根目录（容器内路径）', '录像写入的位置，对应容器挂载的 /data/recordings。修改后需该目录已挂进容器才有效。', cfg.recording.save_path);
+  addField(rec, 'recording.video_quality', '录制清晰度', '抖音源流画质档位，影响拉流地址选择。OD=原画最清晰、体积最大；SD=标清体积最小。', cfg.recording.video_quality, {select:[['OD','原画（推荐）'],['UHD','超清'],['HD','高清'],['SD','标清']]});
+  addField(rec, 'recording.poll_interval', '开播检测间隔', '每个平台每隔多少秒探测一个房间（抖音、B站各自独立计时）。同一平台有多个房间时按顺序轮流查，例如 2 个抖音房间就是 30 秒一圈；B站不受抖音房间数影响。范围 5~3600 秒，越小越及时但请求越多，建议 10~30。', cfg.recording.poll_interval, {number:true, min:5, max:3600});
+  addField(rec, 'recording.split_duration', '拉流分段时长', '不是把录像切成多个成品！抖音拉流地址约 45 分钟过期，程序每隔这么多秒断开重连一次拿新地址。填 0 = 不按时间分段，此时靠「连续 25 秒无数据增长 / ffmpeg 退出」自动重取流兜底；>0 范围 60~36000 秒，默认 2400。分段在下播后会自动无损合并成一个 .ts，成品始终是 1 个 mp4。', cfg.recording.split_duration, {number:true, min:0, max:36000});
+  addField(rec, 'recording.max_concurrent', '最大并发录制数', '同时录制的直播间上限，范围 1~50，默认 5。注意：本程序本身很省内存（实测常驻约 25~30MB），真正吃内存的是每个录制中的 ffmpeg 进程（通常 100~200MB/路）和压制进程；容器只分了 3GB 内存时，建议同时录制不超过 3~5 路，且压制为单队列串行，不会同时压多路。超过上限的其他直播间会等有空位再录。', cfg.recording.max_concurrent, {number:true, min:1, max:50});
+  addField(rec, 'recording.disk_space_limit', '磁盘保留阈值 (GB)', '磁盘剩余空间低于这个值时不再开始新录制。范围 0~1000，0=不限制。建议留 10~20GB。', cfg.recording.disk_space_limit, {number:true, min:0, max:1000});
+
+  // ── 弹幕外观 ──
+  const dmLook = $('#dmLookGrid');
+  dmLook.innerHTML = '';
+  addField(dmLook, 'danmaku.font', '弹幕字体', '需为容器内已安装字体，默认 Noto Sans CJK SC（思源黑体，支持中文）。', cfg.danmaku.font);
+  addField(dmLook, 'danmaku.font_size', '弹幕字号', '直接就是画面上文字的像素高度，按“画面短边 1080”算：横屏 1920×1080 和竖屏 1080×1920 下同一个数值观感一致（竖屏不再额外缩放）。范围 10~200，默认 75。', cfg.danmaku.font_size, {number:true, min:10, max:200});
+  addField(dmLook, 'danmaku.bold', '弹幕加粗', '开启后文字更醒目，配合描边更清晰。', cfg.danmaku.bold, {bool:true});
+  addField(dmLook, 'danmaku.opacity', '弹幕不透明度', '0.1~1，1 为完全不透明，越小越淡。默认 0.7。', cfg.danmaku.opacity, {number:true, min:0.1, max:1, step:0.05});
+  addField(dmLook, 'danmaku.duration', '弹幕滚动时长（秒）', '一条弹幕从右侧进入屏幕到从左侧飞出的时间。范围 3~60，默认 12。越短滚得越快、同屏条数越少。', cfg.danmaku.duration, {number:true, min:3, max:60});
+  addField(dmLook, 'danmaku.top_margin', '顶部留白（像素）', '弹幕从画面顶部往下多少像素开始显示。范围 0~1000（1080 基准），默认 4。', cfg.danmaku.top_margin, {number:true, min:0, max:1000});
+  addField(dmLook, 'danmaku.max_screen_ratio', '弹幕占屏比例上限', '弹幕最多占据画面高度的比例。范围 0.05~1，默认 0.35 即顶部 35% 区域。', cfg.danmaku.max_screen_ratio, {number:true, min:0.05, max:1, step:0.05});
+  addField(dmLook, 'danmaku.line_spacing', '弹幕行间距（像素）', '相邻两行弹幕的间隔，范围 0~100，默认 3。', cfg.danmaku.line_spacing, {number:true, min:0, max:100});
+  addField(dmLook, 'danmaku.show_username', '显示发送者昵称', '开启后弹幕前加上 “昵称: ”，默认关闭。', cfg.danmaku.show_username, {bool:true});
+
+  // ── 弹幕过滤 ──
+  const dmFilter = $('#dmFilterGrid');
+  dmFilter.innerHTML = '';
+  addField(dmFilter, 'danmaku.max_per_second', '每秒最大弹幕数', '弹幕刷屏时每秒最多保留多少条。范围 1~200，默认 30；越小画面越干净。', cfg.danmaku.max_per_second, {number:true, min:1, max:200});
+  addField(dmFilter, 'danmaku.filter_keywords', '屏蔽关键词', '命中的弹幕不会烧录。用 | 分隔多个词（例如：666|关注|广告）。留空=不屏蔽（默认留空）。', (cfg.danmaku.filter_keywords || []).join('|'), {});
+  // 配对项：过滤过短弹幕 + 过短阈值（强相关，放在同一个框里）
+  addPair(dmFilter,
+    'danmaku.filter_short_msg', '过滤过短弹幕',
+    '少于', 'danmaku.filter_short_len', 1, 20, '个字不显示',
+    '开启后，字数少于阈值的弹幕不显示。阈值范围 1~20，默认 2。',
+    cfg.danmaku.filter_short_msg, cfg.danmaku.filter_short_len);
+  // 配对项：过滤重复字符刷屏 + 连续出现阈值（强相关）
+  addPair(dmFilter,
+    'danmaku.filter_repeat_char', '过滤重复字符刷屏',
+    '同一字符连续出现', 'danmaku.filter_repeat_len', 3, 50, '次即丢弃',
+    '开启后，一条消息里同一个字符连续出现达到阈值（如“哈哈哈哈哈哈哈”）会被丢弃。阈值范围 3~50，默认 15（当前默认开启）。',
+    cfg.danmaku.filter_repeat_char, cfg.danmaku.filter_repeat_len || 15);
+  addField(dmFilter, 'danmaku.filter_pure_emoji', '过滤纯表情弹幕', '开启后只有表情、没有文字内容的弹幕不显示。默认关闭。', cfg.danmaku.filter_pure_emoji, {bool:true});
+  addField(dmFilter, 'danmaku.user_cooldown', '同一用户冷却（秒）', '同一个用户发弹幕后，这么多秒内的后续弹幕不显示。范围 0~600，0=不限制（默认 0）。', cfg.danmaku.user_cooldown, {number:true, min:0, max:600});
+
+  const lg = $('#logGrid');
+  lg.innerHTML = '';
+  addField(lg, 'server.log_level', '日志级别', '关闭（当前默认）：完全不写日志、不记审计，最省性能；日常：只记录开录/下播/压制/报错等关键事件；调试：尽可能详细地记录（含每次开播探测、探活结果、界面点击、接口审计），排查问题时临时开启。', (cfg.server && cfg.server.log_level) || 'off', {select:[['off','关闭（最省性能，当前默认）'],['normal','日常'],['debug','调试（最详细，排查问题用）']]});
+
+  const eg = $('#encGrid');
+  eg.innerHTML = '';
+  addField(eg, 'encoding.enabled', '录制后自动压制', '关闭则只保留原始 .ts 和 .ass，不生成 mp4、不消耗 CPU/核显。', cfg.encoding.enabled, {bool:true});
+  addField(eg, 'encoding.keep_source', '保留原素材', '保持开启：压制后保留原始 .ts（和 .ass）；关闭则压制成功后会删除原始 .ts 以节省空间（当前版本不自动删，仅作标记）。', cfg.encoding.keep_source, {bool:true});
+  addField(eg, 'encoding.codec', '编码器', '自动：优先用 Intel 核显（QSV/VAAPI），不可用时退回 CPU 的 libx264；libx264：强制 CPU，兼容性最好但最慢；H.265：体积更小，部分播放器不支持。', cfg.encoding.codec, {select:[['auto','自动（优先核显）'],['libx264','H.264 软件编码 CPU'],['hevc','H.265 软件编码 CPU']]});
+  addField(eg, 'encoding.resolution', '分辨率策略', '保持原画（当前默认）：不改尺寸，源是什么分辨率就输出什么分辨率；智能 1080P：横屏统一为 1920×1080、竖屏统一为 1080×1920；固定 1080P/4K/720P：强制该分辨率。', cfg.encoding.resolution, {select:[['original','保持原画（当前默认）'],['smart1080','智能 1080P'],['1080p','固定 1080P'],['2160p','固定 4K'],['720p','固定 720P']]});
+  addField(eg, 'encoding.crf', '画质 CRF', '范围 10~45，越小越清晰、文件越大。默认 22（=18~20 很清晰但文件大；=26~28 体积小）。核显编码时按相近质量档映射。', cfg.encoding.crf, {number:true, min:10, max:45});
+  addField(eg, 'encoding.preset', '编码速度预设', 'CPU 编码：veryfast→veryslow，越快越省时间但同画质文件略大；核显编码时映射为 QSV 预设。默认 fast。', cfg.encoding.preset, {select:[['veryfast','veryfast（最快）'],['fast','fast（推荐）'],['medium','medium'],['slow','slow（最慢最省体积）']]});
+  addField(eg, 'encoding.video_max_kbps', '最大视频码率 (kbps)', '范围 0~50000，0=不限。限制成品最高码率，比如填 8000 表示最高 8Mbps，可避免文件过大。', cfg.encoding.video_max_kbps, {number:true, min:0, max:50000});
+  addField(eg, 'encoding.fps', '帧率上限 (fps)', '范围 0~120，0=保持原帧率；填 30 则强制 30 帧，可减小文件。', cfg.encoding.fps, {number:true, min:0, max:120});
+  addField(eg, 'encoding.watermark', '水印文字', '留空=不加水印；填入的文字会固定压在画面角落（白色半透明+阴影）。', cfg.encoding.watermark, {});
+  addField(eg, 'encoding.watermark_pos', '水印位置', '水印文字在画面中的角落位置。', cfg.encoding.watermark_pos, {select:[['top_left','左上'],['top_right','右上'],['bottom_left','左下'],['bottom_right','右下']]});
+  addField(eg, 'encoding.enable_timestamp', '叠加时间戳', '开启后在画面右上角叠加每秒一个的日期时间（录制开始时间按视频进度推算）。', cfg.encoding.enable_timestamp, {bool:true});
+  addField(eg, 'encoding.font', '水印 / 时间戳字体', '需为容器内已安装字体，默认 Noto Sans CJK SC。', cfg.encoding.font, {});
+
+  $('#cookie').value = (cfg.douyin && cfg.douyin.cookie) || '';
+  $('#biliCookie').value = (cfg.bilibili && cfg.bilibili.cookie) || '';
+}
+
+function setNested(obj, path, val) {
+  const parts = path.split('.');
+  let cur = obj;
+  for (let i = 0; i < parts.length - 1; i++) { cur = cur[parts[i]] = cur[parts[i]] || {}; }
+  cur[parts[parts.length - 1]] = val;
+}
+
+async function saveConfig() {
+  if (!cfgCache) return;
+  const cfg = JSON.parse(JSON.stringify(cfgCache));
+  document.querySelectorAll('[data-key]').forEach(el => {
+    const key = el.dataset.key;
+    let v;
+    if (el.type === 'checkbox') v = el.checked;
+    else if (el.type === 'number') v = Number(el.value);
+    else v = el.value;
+    if (key === 'danmaku.filter_keywords') {
+      v = String(v).split('|').map(s => s.trim()).filter(Boolean);
+    }
+    setNested(cfg, key, v);
+  });
+  cfg.douyin = cfg.douyin || {};
+  cfg.douyin.cookie = $('#cookie').value.trim();
+  cfg.bilibili = cfg.bilibili || {};
+  cfg.bilibili.cookie = $('#biliCookie').value.trim();
+  try {
+    const r = await api('/api/config', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(cfg) });
+    // 保存后立刻同步日志级别缓存（放在 toast 之前，避免切到 off 后还多发一次上报）
+    if (cfg && cfg.server && cfg.server.log_level) _logLevel = cfg.server.log_level;
+    const ws = (r && r.warnings) || [];
+    if (ws.length) {
+      toast('配置已保存，但有 ' + ws.length + ' 项被自动纠正，详见下方日志或配置框下方提示');
+      showWarnBox(ws);
+    } else {
+      toast('配置已保存');
+      showWarnBox([]);
+    }
+    refreshStatus();
+    loadConfig();
+  } catch (e) { toast('保存失败: ' + e.message); }
+}
+
+// showWarnBox 在保存配置后展示被自动纠正的字段（空数组则隐藏）
+function showWarnBox(list) {
+  const box = $('#warnBox');
+  if (!list || !list.length) { box.style.display = 'none'; box.innerHTML = ''; return; }
+  box.style.display = '';
+  box.innerHTML = '以下参数填错了，程序已自动纠正：<br>' + list.map(w => '· ' + esc(w)).join('<br>');
+}
+
+async function loadConfig() {
+  try {
+    const cfg = await api('/api/config');
+    renderConfig(cfg);
+  } catch (e) { console.error(e); }
+}
+
+window.addRoom = async () => {
+  const input = $('#roomInput').value.trim();
+  if (!input) return;
+  try {
+    const r = await api('/api/rooms', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({input}) });
+    toast('已添加 ' + r.web_rid);
+    $('#roomInput').value = '';
+    refreshStatus();
+  } catch (e) { toast(e.message); }
+};
+window.checkRoom = async (rid) => {
+  toast('正在检查 ' + rid + ' ...');
+  try {
+    const r = await api('/api/rooms/' + rid + '/check');
+    toast(r.is_live ? ('直播中：' + (r.nickname || '') + ' ' + (r.title || '')) : ('未开播' + (r.error ? '：' + r.error : '')));
+  } catch (e) { toast('检查失败: ' + e.message); }
+};
+window.toggleRoom = async (rid, enable) => {
+  try {
+    await api('/api/rooms/' + rid + '/' + (enable ? 'enable' : 'disable'), { method: 'POST' });
+    refreshStatus();
+  } catch (e) { toast(e.message); }
+};
+window.removeRoom = async (rid) => {
+  if (!confirm('确定删除直播间 ' + rid + ' ？录制中的任务会停止。')) return;
+  try {
+    await api('/api/rooms/' + rid, { method: 'DELETE' });
+    refreshStatus();
+  } catch (e) { toast(e.message); }
+};
+
+$('#addBtn').onclick = () => addRoom();
+$('#roomInput').addEventListener('keydown', e => { if (e.key === 'Enter') addRoom(); });
+// ===== 可折叠模块 =====
+// 每个模块（整张卡片 + 设置里的四个分组）都可单独折叠。
+// 折叠状态存 localStorage（键 liverecassistant.collapse），刷新页面后保持。
+const COLLAPSE_KEY = 'liverecassistant.collapse';
+function loadCollapseState() {
+  try { return JSON.parse(localStorage.getItem(COLLAPSE_KEY) || '{}') || {}; } catch { return {}; }
+}
+function saveCollapseState(st) {
+  try { localStorage.setItem(COLLAPSE_KEY, JSON.stringify(st)); } catch {}
+}
+function applyCollapse() {
+  const st = loadCollapseState();
+  document.querySelectorAll('.collapse[data-key]').forEach(el => {
+    if (st[el.dataset.key]) el.classList.add('collapsed');
+    else el.classList.remove('collapsed');
+  });
+}
+function toggleCollapse(ev, key) {
+  if (ev) ev.stopPropagation();
+  const st = loadCollapseState();
+  st[key] = !st[key];
+  saveCollapseState(st);
+  applyCollapse();
+}
+function setAllGroups(collapsed) {
+  const st = loadCollapseState();
+  ['grp-rec', 'grp-dm', 'grp-enc', 'grp-cookie', 'grp-log'].forEach(k => { st[k] = collapsed; });
+  saveCollapseState(st);
+  applyCollapse();
+}
+window.toggleCollapse = toggleCollapse;
+window.setAllGroups = setAllGroups;
+
+$('#saveCfgBtn').onclick = saveConfig;
+$('#cancelEncBtn').onclick = () => cancelEncode(false);
+$('#cancelQueueBtn').onclick = () => cancelEncode(true);
+
+(async () => {
+  applyCollapse();
+  await loadConfig();
+  await refreshStatus();
+  await refreshHistory();
+  await refreshEncHistory();
+  await refreshLogs();
+  setInterval(refreshStatus, 3000);
+  setInterval(refreshHistory, 10000);
+  setInterval(refreshEncHistory, 10000);
+  setInterval(refreshLogs, 5000);
+})();
+</script>
+</body>
+</html>

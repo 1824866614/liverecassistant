@@ -1,0 +1,16 @@
+services:
+  liverecassistant:
+    build: .
+    image: liverecassistant:latest
+    container_name: LiveRecAssistant
+    restart: unless-stopped
+    ports:
+      - "18080:18080"        # Web 管理界面
+    volumes:
+      - ./data:/data         # 配置、日志、录制目录（可按需改挂载到 NAS 其他路径）
+    devices:
+      - /dev/dri:/dev/dri    # Intel 核显（QSV/VAAPI 硬编）；极空间未透传核显时可删掉这两行，自动回退 CPU 软编
+    environment:
+      - TZ=Asia/Shanghai
+      # - DOUYIN_COOKIE=ttwid=...;sessionid=...   # 也可在 Web 界面里填
+    shm_size: "256m"
