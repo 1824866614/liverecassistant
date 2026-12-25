@@ -43,6 +43,98 @@ liverecassistant/
 
 ## 部署
 
+### 0. 极空间 NAS 图文安装攻略
+
+以下截图来自极空间 Docker 管理界面，按顺序操作即可完成安装。
+
+**第 1 步：把镜像 tar 包上传到 NAS**
+
+将构建好的 `直播回放弹幕录制助手-1.2.34.tar` 放到 NAS 的任意目录（建议 `M.2存储22/`）。
+
+![把 tar 上传到 NAS](docs/guide/01-tar-to-nas.png)
+
+**第 2 步：新建一个文件夹，用来存放镜像**
+
+在文件管理里新建文件夹，命名为 `直播回放弹幕录制助手`。
+
+![新建文件夹](docs/guide/02-new-folder.png)
+
+**第 3 步：在应用商店安装 Docker**
+
+到「应用商店」里安装 Docker，安装完成后点桌面上的 Docker 图标进入。
+
+![安装 Docker](docs/guide/03-install-docker.png)
+
+**第 4 步：导入镜像**
+
+点左侧「镜像」→ 点上方「导入」→ 选「从极空间导入」。
+
+![导入镜像](docs/guide/04-import-image.png)
+
+**第 5 步：选择 tar 文件**
+
+找到刚才存放 tar 的路径，选中它，然后点右下角「确定」。
+
+![选择 tar 文件](docs/guide/05-select-tar.png)
+
+**第 6 步：确认镜像导入成功**
+
+等 Docker 转圈完成后，列表里会出现 `liverecassistant:latest`。
+
+![镜像导入完成](docs/guide/06-image-imported.png)
+
+**第 7 步：创建容器**
+
+点左侧「容器」→ 点上方蓝色「创建」→ 在弹窗里勾选 `liverecassistant:latest` → 点「下一步」。
+
+![创建容器](docs/guide/07-create-container.png)
+
+**第 8 步：设置 CPU 和内存**
+
+点左上角「通用」，设置 CPU 性能限制和内存：
+
+- **CPU 性能限制**：建议选 **4 核**。给得太少，视频压制会非常慢，也会影响 NAS 的其他工作。
+- **内存**：如果同时录制 5 个以内的视频，填 **2048（2GB）** 就够用。
+- 其他性能配置可以按需自行摸索。
+
+![CPU 和内存设置](docs/guide/08-cpu-memory.png)
+
+**第 9 步：添加文件夹路径**
+
+点上方「文件夹路径」→ 点表格里的「* 点击编辑」→ 再点「添加」右边的「编辑」按钮。
+
+![文件夹路径](docs/guide/09-folder-path.png)
+
+**第 10 步：选择存放路径**
+
+先进入存放这个 docker 的路径（例如 `M.2存储22/doker/`），再勾选要存放的文件夹，然后点右下角「确定」。
+
+![选择存放路径](docs/guide/10-select-folder.png)
+
+**第 11 步：切换网络**
+
+点上方「网络」→ 点下面 bridge 那一栏 → 再点「切换」。
+
+![切换网络](docs/guide/11-network-bridge.png)
+
+**第 12 步：改用 host 网络**
+
+点 `host` 这一行，再点右下角「确定」，把网络切换成 host。这样做的目的是尽量走 IPv6，减少录制时的风控。
+
+![使用 host 网络](docs/guide/12-network-host.png)
+
+**第 13 步：启用核显**
+
+点上方「环境」→ 勾选「调用核心显卡」。其他设置都不用动，然后点右下角「应用」。
+
+![启用核显](docs/guide/13-gpu.png)
+
+**第 14 步：打开软件**
+
+打开电脑浏览器，输入 NAS 的 IP 地址，后面加上 `:18080`，就可以使用这个直播录制软件了。例如 NAS 的 IP 是 `192.168.10.28`，就输入 `192.168.10.28:18080`。
+
+![打开软件](docs/guide/14-open-web.png)
+
 ### 1. 用 Compose 直接跑（推荐）
 
 把源码目录复制到极空间某个可写目录（例如 `/docker/liverecassistant`），在该目录创建 `docker-compose.yml`（同仓库已提供），执行：
