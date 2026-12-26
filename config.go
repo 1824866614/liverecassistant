@@ -71,6 +71,13 @@ type RecordingConfig struct {
 //	fps              输出帧率，0 表示不限制
 //	video_max_kbps   视频码率上限 kbps，0 表示不限制
 //	keep_source      压制后是否保留原始素材
+//
+// 码率控制（1.2.35 起）：
+//
+//	quality_level    画质档位：auto/standard/hd/fullhd/original
+//	                 auto 用原来的画质向（恒定量化），其余 4 档为「动态码率」模式，
+//	                 按档位给出目标码率 + 上限，画面复杂度变化时自动调码率。
+//	                 各档按「目标码率随分辨率缩放」计算（基准 1080p 见 qualityBitrate）。
 type EncodingConfig struct {
 	Enabled         bool   `yaml:"enabled" json:"enabled"`
 	Codec           string `yaml:"codec" json:"codec"`
@@ -84,6 +91,7 @@ type EncodingConfig struct {
 	FPS             int    `yaml:"fps" json:"fps"`
 	VideoMaxKbps    int    `yaml:"video_max_kbps" json:"video_max_kbps"`
 	KeepSource      bool   `yaml:"keep_source" json:"keep_source"`
+	QualityLevel    string `yaml:"quality_level" json:"quality_level"`
 }
 
 // DanmakuConfig 弹幕采集与字幕渲染参数。数值越界会被自动纠正并告警。
@@ -161,6 +169,7 @@ func DefaultConfig(dataDir string) *Config {
 			FPS:             0,
 			VideoMaxKbps:    0,
 			KeepSource:      true,
+			QualityLevel:    "auto",
 		},
 		Danmaku: DanmakuConfig{
 			Font:            "Noto Sans CJK SC",
@@ -323,6 +332,14 @@ func normalizeConfig(cfg *Config, dataDir string) []string {
 	if cfg.Encoding.VideoMaxKbps < 0 {
 		warn("encoding.video_max_kbps=%d 为负，已修正为 0（不限制）", cfg.Encoding.VideoMaxKbps)
 		cfg.Encoding.VideoMaxKbps = 0
+	}
+	// 画质档位：空（旧配置没这个字段）静默补 auto，不告警；非法值才告警并回退。
+	if cfg.Encoding.QualityLevel == "" {
+		cfg.Encoding.QualityLevel = "auto"
+	}
+	if !inList(cfg.Encoding.QualityLevel, "auto", "standard", "hd", "fullhd", "original") {
+		warn("encoding.quality_level=%q 不支持（仅 auto/standard/hd/fullhd/original），已修正为 auto", cfg.Encoding.QualityLevel)
+		cfg.Encoding.QualityLevel = "auto"
 	}
 	// 水印文件填了但不存在：压制时会跳过水印，提前告警但不阻止保存。
 	if cfg.Encoding.Watermark != "" && !fileExists(cfg.Encoding.Watermark) {

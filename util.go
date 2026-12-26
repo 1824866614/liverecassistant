@@ -16,7 +16,7 @@ import (
 	"unicode"
 )
 
-const appVersion = "1.2.34"
+const appVersion = "1.2.35"
 
 // 日志级别（对应配置 server.log_level）：
 //

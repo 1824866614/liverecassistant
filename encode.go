@@ -840,6 +840,16 @@ func buildEncodeArgsWithHW(hw *HWInfo, cfg *Config, in, assPath, out string, inf
 	}
 	vf := strings.Join(simpleFilters, ",")
 
+	// 动态码率档位（1.2.35 起）：
+	//   quality_level=auto（默认）→ 保持原来的「恒质」模式（CRF / global_quality / CQP）；
+	//   quality_level=low~max 五档 → 用 VBR 目标码率，画面简单时自动降到很低、复杂时最多到上限，
+	//   文件大小可预期（之前 CQP 恒定质量在静止画面也会把码率顶到十几 Mbps，2 小时录出 15GB）。
+	vbrTarget, vbrMax := 0, 0
+	if lvl := enc.QualityLevel; lvl != "" && lvl != "auto" {
+		if t, m, ok := qualityBitrate(lvl, w, h); ok {
+			vbrTarget, vbrMax = t, m
+		}
+	}
 	if useHardware {
 		// 软滤镜处理完（CPU 帧），上传硬件帧后由核显编码
 		if hw.UseQSV {
@@ -849,7 +859,13 @@ func buildEncodeArgsWithHW(hw *HWInfo, cfg *Config, in, assPath, out string, inf
 				args = append(args, "-vf", "format=nv12,hwupload=extra_hw_frames=64")
 			}
 			args = append(args, "-c:v", "h264_qsv")
-			args = append(args, "-global_quality", strconv.Itoa(crfToQSV(enc.CRF)))
+			if vbrTarget > 0 {
+				// QSV 的动态码率：给目标码率 + 上限，走 VBR；
+				// 此时不同时传 -global_quality（那是恒质模式，会跟码率上限打架）。
+				args = append(args, "-b:v", strconv.Itoa(vbrTarget)+"k")
+			} else {
+				args = append(args, "-global_quality", strconv.Itoa(crfToQSV(enc.CRF)))
+			}
 			args = append(args, "-preset", presetToQSV(enc.Preset))
 		} else {
 			if vf != "" {
@@ -858,17 +874,28 @@ func buildEncodeArgsWithHW(hw *HWInfo, cfg *Config, in, assPath, out string, inf
 				args = append(args, "-vf", "format=nv12,hwupload")
 			}
 			args = append(args, "-c:v", "h264_vaapi")
-			// ffmpeg 5.x 的 h264_vaapi 没有 -crf；用恒定 QP 模式（CQP），数值越小越清晰（1-51）
-			args = append(args, "-rc_mode", "CQP", "-qp", strconv.Itoa(crfToVAAPI(enc.CRF)))
+			if vbrTarget > 0 {
+				args = append(args, "-rc_mode", "VBR", "-b:v", strconv.Itoa(vbrTarget)+"k")
+			} else {
+				// ffmpeg 5.x 的 h264_vaapi 没有 -crf；用恒定 QP 模式（CQP），数值越小越清晰（1-51）
+				args = append(args, "-rc_mode", "CQP", "-qp", strconv.Itoa(crfToVAAPI(enc.CRF)))
+			}
 		}
 	} else {
 		args = append(args, softwareEncoder(enc.Codec)...)
 		if vf != "" {
 			args = append(args, "-vf", vf)
 		}
-		args = append(args, "-crf", strconv.Itoa(enc.CRF), "-preset", enc.Preset, "-pix_fmt", "yuv420p")
+		if vbrTarget > 0 {
+			args = append(args, "-b:v", strconv.Itoa(vbrTarget)+"k", "-preset", enc.Preset, "-pix_fmt", "yuv420p")
+		} else {
+			args = append(args, "-crf", strconv.Itoa(enc.CRF), "-preset", enc.Preset, "-pix_fmt", "yuv420p")
+		}
 	}
-	if enc.VideoMaxKbps > 0 {
+	// 码率上限：动态码率用档位自带的 maxkbps；否则回落到配置的 video_max_kbps。
+	if vbrMax > 0 {
+		args = append(args, "-maxrate", strconv.Itoa(vbrMax)+"k", "-bufsize", strconv.Itoa(vbrMax*2)+"k")
+	} else if enc.VideoMaxKbps > 0 {
 		kbps := strconv.Itoa(enc.VideoMaxKbps)
 		args = append(args, "-maxrate", kbps+"k", "-bufsize", strconv.Itoa(enc.VideoMaxKbps*2)+"k")
 	}
@@ -894,6 +921,40 @@ func softwareEncoder(codec string) []string {
 	default:
 		return []string{"-c:v", "libx264"}
 	}
+}
+
+// qualityBitrate 返回给定画质档位在 w×h 下的「目标码率 + 码率上限」（单位 kbps）。
+// 档位按 1080p 基准设计，再按像素面积对 1080p 的比值线性缩放（小分辨率不浪费码率）。
+//
+// 基准（1920×1080，60fps 直播录制场景）：
+//
+//	standard  2000k  (2 Mbps)   —— 体积最小，细节一般，适合长时间挂着录
+//	hd        4000k  (4 Mbps)   —— 接近原画体积
+//	fullhd    8000k  (8 Mbps)   —— 画面细节好，约占 1 小时 3.6GB
+//	original 16000k (16 Mbps)   —— 最清晰，接近源的原始码率
+//
+// 上限统一取目标的 1.5 倍（给复杂画面留余量，同时防止码率失控）。
+func qualityBitrate(level string, w, h int) (target, maxKbps int, ok bool) {
+	base := map[string]int{
+		"standard": 2000,
+		"hd":       4000,
+		"fullhd":   8000,
+		"original": 16000,
+	}
+	b, found := base[level]
+	if !found {
+		return 0, 0, false
+	}
+	// 按像素面积相对 1080p（1920×1080 = 2073600）缩放；分辨率未知按 1080p 算。
+	scale := 1.0
+	if w > 0 && h > 0 {
+		scale = float64(w*h) / float64(1920*1080)
+	}
+	t := int(float64(b) * scale)
+	if t < 300 {
+		t = 300 // 极低分辨率的兜底下限，避免码率算到 0
+	}
+	return t, t * 3 / 2, true
 }
 
 // crfToQSV 把 x264 的 CRF(0-51) 映射到 QSV 的 global_quality（数值越小越清晰，约 1-51）。

@@ -414,6 +414,42 @@ func effectiveSplitDuration(v int) int {
 	return v
 }
 
+// offlineDebouncer 对「探活返回 live=false」做防抖：
+// 单次 false 只记一票并等 recheck 之后再确认；连续 2 次 false（且间隔 ≥ recheck）才判定真下播；
+// 中间任何一次 live=true 就把票数清零。
+// 背景：实测抖音 enter 接口偶发返回异常短响应（正常几十万字节，抽风时只有 ~1.3KB），
+// 解析出来 live=false，旧逻辑拿到一次就结束整个会话，把一场直播切两段。
+type offlineDebouncer struct {
+	recheck   time.Duration // 两次判定之间至少隔多久
+	strikes   int           // 连续 live=false 的次数
+	lastFalse time.Time
+}
+
+// pending 返回是否正处在「已经看到一次 live=false、等待复确认」的状态。
+func (d *offlineDebouncer) pending() bool { return d.strikes > 0 }
+
+// observe 记录一次探活结果，返回 true 表示应当认定「已下播」并结束录制。
+func (d *offlineDebouncer) observe(live bool, now time.Time) bool {
+	if live {
+		if d.strikes > 0 {
+			logInf("探活恢复 live=true，清除下播误判计数")
+		}
+		d.strikes = 0
+		d.lastFalse = time.Time{}
+		return false
+	}
+	// live=false
+	if d.strikes == 0 || now.Sub(d.lastFalse) >= d.recheck {
+		d.strikes++
+		d.lastFalse = now
+	}
+	if d.strikes >= 2 {
+		return true
+	}
+	logWrn("探活返回 live=false（第 %d 次），暂不结束录制，%v 后再确认", d.strikes, d.recheck)
+	return false
+}
+
 // recordPart 启动一个 ffmpeg 分段录制进程，返回结束原因：stop（外部停止）/ duration（到达分段上限）/ offline（检测到下播）/ stalled（无数据）/ exited（进程自行退出）
 func (s *RecordingSession) recordPart(url, out string, maxDur time.Duration, referer, ua string) string {
 	if referer == "" {
@@ -499,7 +535,13 @@ func (s *RecordingSession) recordPart(url, out string, maxDur time.Duration, ref
 	exited := false
 	lastSize := int64(0)
 	lastGrow := time.Now()
-	lastLiveCheck := time.Now()
+	nextLiveCheck := time.Now().Add(30 * time.Second)
+	// 探活防抖（2026-12-26 修复）：
+	// 实测抖音 enter 接口偶发返回异常短响应（正常几十万字节，抽风时只有 ~1.3KB），
+	// 解析出来 live=false。之前拿到一次 live=false 就立刻结束整个会话，把一场直播
+	// 切成两段（当天实际撞到：16:21:51 误判下播 → 16:22:06 重新开录）。
+	// 现在要求「连续 2 次探活都是 live=false」才认定真下播，两次判定至少隔 10 秒。
+	offlineCheck := &offlineDebouncer{recheck: 10 * time.Second}
 	// 码流损坏检测：每 10 秒看一次「本段累计损坏错误行数」。
 	// 阈值：≥200 条 且 相对写入数据量密度偏高（每 MB 超过 20 条）——
 	// 正常的偶发丢包只会零星几条，不会达到这个量级；
@@ -556,17 +598,23 @@ func (s *RecordingSession) recordPart(url, out string, maxDur time.Duration, ref
 					goto end
 				}
 			}
-			// 每隔 30 秒确认一次主播是否已下播，避免流不断开时一直录
-			if time.Since(lastLiveCheck) > 30*time.Second {
-				lastLiveCheck = time.Now()
+			// 每隔 30 秒确认一次主播是否已下播，避免流不断开时一直录；
+			// 若上一次探活看到 live=false，则 10 秒后就再确认一次（不等 30 秒）。
+			if time.Now().After(nextLiveCheck) {
+				nextLiveCheck = time.Now().Add(30 * time.Second)
+				if offlineCheck.pending() {
+					nextLiveCheck = time.Now().Add(offlineCheck.recheck)
+				}
 				if st, err := fetchRoomState(s.rt.cfg.Platform, s.rt.cfg.WebRID, s.cfg.platformCookie(s.rt.cfg.Platform)); err == nil && st != nil {
 					logDebug("[探活] room=%s live=%v", s.rt.cfg.WebRID, st.IsLive)
-					if !st.IsLive {
-						logInf("检测到主播已下播，终止当前分段")
+					if offlineCheck.observe(st.IsLive, time.Now()) {
+						logInf("连续 %d 次探活均为 live=false，确认主播已下播，终止当前分段", offlineCheck.strikes)
 						reason = "offline"
 						goto end
 					}
-					s.updateState(st)
+					if st.IsLive {
+						s.updateState(st)
+					}
 				}
 			}
 			if !deadline.IsZero() && time.Now().After(deadline) {
